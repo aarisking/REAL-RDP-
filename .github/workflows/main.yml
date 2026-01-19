@@ -1,0 +1,58 @@
+name: Secure RDP
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rdp-session:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Enable Remote Desktop
+        shell: pwsh
+        run: |
+          Write-Host "Enabling RDP..."
+          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Restart-Service TermService
+          Write-Host "RDP Enabled"
+
+      - name: Create RDP User
+        shell: pwsh
+        run: |
+          $password = [System.Web.Security.Membership]::GeneratePassword(12,3)
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser "RDPUser" -Password $secure -AccountNeverExpires
+          Add-LocalGroupMember "Administrators" "RDPUser"
+          Add-LocalGroupMember "Remote Desktop Users" "RDPUser"
+          echo "RDP_PASS=$password" >> $env:GITHUB_ENV
+          Write-Host "User created"
+
+      - name: Install Tailscale
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi -OutFile ts.msi
+          Start-Process msiexec.exe -ArgumentList "/i ts.msi /quiet /norestart" -Wait
+          Remove-Item ts.msi
+
+      - name: Connect Tailscale
+        shell: pwsh
+        run: |
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-${{ github.run_id }}
+          $ip = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+          echo "TS_IP=$ip" >> $env:GITHUB_ENV
+
+      - name: Show RDP Details
+        shell: pwsh
+        run: |
+          Write-Host "======= RDP INFO ======="
+          Write-Host "IP       : $env:TS_IP"
+          Write-Host "User     : RDPUser"
+          Write-Host "Password : $env:RDP_PASS"
+          Write-Host "========================"
+
+      - name: Keep Session Alive
+        shell: pwsh
+        run: |
+          while ($true) { Start-Sleep 300 }
